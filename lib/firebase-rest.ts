@@ -9,7 +9,11 @@ type ServiceAccount = {
 };
 
 const encoder = new TextEncoder();
-const firestoreScope = "https://www.googleapis.com/auth/datastore";
+const firebaseScopes = [
+  "https://www.googleapis.com/auth/datastore",
+  "https://www.googleapis.com/auth/firebase.database",
+  "https://www.googleapis.com/auth/userinfo.email"
+];
 const defaultTokenUri = "https://oauth2.googleapis.com/token";
 
 function base64Url(value: Uint8Array) {
@@ -36,7 +40,7 @@ async function createAccessToken(serviceAccount: ServiceAccount) {
     encodeJson({ alg: "RS256", typ: "JWT" }),
     encodeJson({
       iss: serviceAccount.client_email,
-      scope: firestoreScope,
+      scope: firebaseScopes.join(" "),
       aud: tokenUri,
       iat: now,
       exp: now + 3600
@@ -74,11 +78,39 @@ async function createAccessToken(serviceAccount: ServiceAccount) {
   return payload.access_token;
 }
 
-export async function writeMatchToFirestore(event: ScoreEvent): Promise<"firestore" | "not-configured"> {
+function getServiceAccount() {
   const rawServiceAccount = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
-  if (!rawServiceAccount) return "not-configured";
+  if (!rawServiceAccount) return null;
+  return JSON.parse(rawServiceAccount) as ServiceAccount;
+}
 
-  const serviceAccount = JSON.parse(rawServiceAccount) as ServiceAccount;
+export async function writeMatchToRtdb(event: ScoreEvent): Promise<"rtdb" | "not-configured"> {
+  const databaseUrl = process.env.NEXT_PUBLIC_FIREBASE_DATABASE_URL;
+  const serviceAccount = getServiceAccount();
+  if (!databaseUrl || !serviceAccount) return "not-configured";
+
+  const accessToken = await createAccessToken(serviceAccount);
+  const path = ["matches", event.matchId, "events"].map(encodeURIComponent).join("/");
+  const response = await fetch(`${databaseUrl.replace(/\/$/, "")}/${path}.json`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${accessToken}`,
+      "content-type": "application/json"
+    },
+    body: JSON.stringify(event)
+  });
+
+  if (!response.ok) {
+    throw new Error(`RTDB REST write failed: ${await response.text()}`);
+  }
+
+  return "rtdb";
+}
+
+export async function writeMatchToFirestore(event: ScoreEvent): Promise<"firestore" | "not-configured"> {
+  const serviceAccount = getServiceAccount();
+  if (!serviceAccount) return "not-configured";
+
   const accessToken = await createAccessToken(serviceAccount);
   const documentPath = ["matches", event.matchId, "events", event.id]
     .map(encodeURIComponent)

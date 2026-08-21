@@ -1,6 +1,5 @@
 import { NextResponse } from "next/server";
-import { writeMatchToRtdb } from "@/lib/firebase-admin";
-import { writeMatchToFirestore } from "@/lib/firestore-rest";
+import { writeMatchToFirestore, writeMatchToRtdb } from "@/lib/firebase-rest";
 import { sendMockFcm } from "@/lib/mock-fcm";
 import { persistScoreEvent } from "@/lib/database";
 import { publishSseEvent } from "@/lib/sse-bus";

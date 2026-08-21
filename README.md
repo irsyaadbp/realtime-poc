@@ -24,6 +24,7 @@ FCM pada POC ini hanya mock. Backend webhook memanggil `sendMockFcm()` setelah e
 | Data awal saat halaman dibuka | Client membaca snapshot match dari RTDB. | Client membaca snapshot match dari Firestore. | FE meminta riwayat dan snapshot lewat API dari custom database. |
 | Realtime saat halaman terbuka | Firebase listener langsung ke RTDB. | Firebase listener langsung ke Firestore. | `EventSource` membuka koneksi ke endpoint SSE backend. |
 | Webhook vendor | Backend menyimpan event canonical, lalu menulis projection ke RTDB. | Backend menyimpan event canonical, lalu menulis projection ke Firestore. | Backend menyimpan event canonical, lalu mem-publish event ke klien SSE. |
+| Multi-instance / scale-out | Firebase mengelola fan-out listener; backend dapat memiliki banyak instance. | Firebase mengelola fan-out listener; backend dapat memiliki banyak instance. | **Keterbatasan POC:** bus SSE ada di memory satu instance. Produksi memerlukan broker bersama, misalnya Durable Object, Redis Pub/Sub, atau layanan realtime. |
 | Aplikasi mobile / background | Listener hanya berguna saat aplikasi aktif. Gunakan FCM untuk notifikasi background. | Listener hanya berguna saat aplikasi aktif. Gunakan FCM untuk notifikasi background. | SSE hanya berguna saat aplikasi aktif. Gunakan FCM untuk notifikasi background. |
 | Paling cocok untuk | Implementasi cepat dengan sinkronisasi client sederhana. | Query dokumen yang lebih kaya dan ekosistem Firebase. | Database yang sudah ada, kontrol penuh, dan tetap single source of truth. |
 
@@ -46,6 +47,8 @@ FE -> membaca snapshot atau history -> berlangganan realtime ketika detail terbu
 ```
 
 Pada produksi, `Backend -> RTDB / Firestore / SSE` diganti dengan satu jalur yang dipilih. FCM tetap dipanggil dari backend setelah event penting tersimpan, bukan dari FE.
+
+Bus SSE POC hanya mengenal koneksi pada Worker instance yang sama. Saat scale-out, publish event ke broker bersama agar semua instance dapat meneruskan event ke koneksi SSE miliknya.
 
 ## Menjalankan POC
 
@@ -155,6 +158,7 @@ FCM is mocked in this POC. The webhook backend calls `sendMockFcm()` after persi
 | Initial data when a page opens | The client reads the match snapshot from RTDB. | The client reads the match snapshot from Firestore. | FE requests history and a snapshot through an API from the custom database. |
 | Open-page realtime | A Firebase listener connects directly to RTDB. | A Firebase listener connects directly to Firestore. | `EventSource` opens a connection to the backend SSE endpoint. |
 | Vendor webhook | The backend persists the canonical event, then writes an RTDB projection. | The backend persists the canonical event, then writes a Firestore projection. | The backend persists the canonical event, then publishes it to SSE clients. |
+| Multi-instance / scale-out | Firebase manages listener fan-out; the backend can run multiple instances. | Firebase manages listener fan-out; the backend can run multiple instances. | **POC limitation:** the SSE bus is in one instance memory. Production needs a shared broker, such as a Durable Object, Redis Pub/Sub, or a realtime service. |
 | Mobile app / background | The listener only helps while the app is active. Use FCM for background notifications. | The listener only helps while the app is active. Use FCM for background notifications. | SSE only helps while the app is active. Use FCM for background notifications. |
 | Best fit | Fast implementation with straightforward client synchronization. | Richer document queries and the Firebase ecosystem. | An existing database, full control, and a single source of truth. |
 
@@ -177,6 +181,8 @@ FE -> read a snapshot or history -> subscribe while the detail page is open
 ```
 
 In production, replace `Backend -> RTDB / Firestore / SSE` with the one selected path. FCM remains a backend call after an important event is persisted, never a call from FE.
+
+The POC SSE bus only knows connections in the same Worker instance. At scale, publish to a shared broker so every instance can fan out the event to its own SSE connections.
 
 ## Run the POC
 

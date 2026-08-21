@@ -1,85 +1,106 @@
 # Live Score Realtime POC
 
-Throwaway Next.js POC for comparing the open-page realtime path of:
+[ID](#id) | [EN](#en)
 
-- Firebase RTDB
+<a id="id"></a>
+
+# Bahasa Indonesia
+
+## Ringkasan
+
+POC Next.js ini membandingkan tiga cara mengirim pembaruan skor langsung ketika halaman pertandingan sedang terbuka:
+
+- Firebase Realtime Database (RTDB)
 - Cloud Firestore
-- Custom DB + Server-Sent Events (SSE)
+- Custom database + Server-Sent Events (SSE)
 
-FCM is mocked. The backend webhook calls `sendMockFcm()` after the event is persisted; an open detail page writes `logMockFcm()` to the browser console as a simulation. The POC does not call Firebase Messaging or require FCM credentials.
+FCM pada POC ini hanya mock. Backend webhook memanggil `sendMockFcm()` setelah event tersimpan. Halaman detail memanggil `logMockFcm()` ke browser console untuk mensimulasikan notifikasi yang diterima. POC tidak memanggil Firebase Messaging dan tidak membutuhkan kredensial FCM.
 
 ## Perbandingan tiga jalur POC
 
 | Aspek | Firebase RTDB | Cloud Firestore | Custom DB + SSE |
-|---|---|---|---|
-| Penyimpanan utama / source of truth | **Plus:** current DB tidak perlu dimigrasikan; RTDB menjadi event projection realtime. **Minus:** event tersimpan di current DB dan RTDB; butuh dual-write, idempotency, retry, dan reconciliation. Menjadikan RTDB satu-satunya source berarti migrasi data/query. | **Plus:** current DB tetap bisa canonical; Firestore menjadi projection dokumen realtime dengan model query lebih kaya. **Minus:** tetap duplicate data dan dual-write; menjadikan Firestore satu-satunya source berarti migrasi. | **Plus:** satu DB dapat menjadi single source untuk history, query, reporting, dan halaman match. **Minus:** tim mengelola schema, migration, backup, dan API sendiri. |
-| Data awal saat halaman dibuka | **Plus:** `onChildAdded()` membaca event lama lalu event baru pada satu path. **Minus:** desain path dan RTDB Security Rules perlu disiplin; query lebih terbatas dari SQL. | **Plus:** `onSnapshot()` mengirim snapshot awal lalu perubahan berikutnya. **Minus:** collection/query, index, dan Firestore Security Rules perlu dirancang; initial snapshot memakai read. | **Plus:** BE dapat memberi history lewat API dengan auth, filter, dan pagination. **Minus:** perlu menjaga urutan antara history request dan stream agar tidak ada event yang hilang. |
-| Realtime saat halaman terbuka | **Plus:** fan-out, reconnect, dan listener dikelola Firebase SDK. **Minus:** biaya/limit terutama dipengaruhi download dan koneksi. | **Plus:** listener dan fan-out dikelola Firebase SDK; cocok untuk data berbasis dokumen/query. **Minus:** biaya dipengaruhi read/write/delete, index-entry read, storage, dan network. | **Plus:** `EventSource` standar; payload, auth, retry, dan DB bebas dikontrol BE. **Minus:** koneksi, reconnect, timeout, scale-out, dan pub/sub lintas instance menjadi tanggung jawab BE. |
-| Vendor webhook | **Plus:** sesudah canonical persist, BE append ke path RTDB. **Minus:** partial failure antar DB perlu outbox/retry pada production. | **Plus:** sesudah canonical persist, BE write dokumen event Firestore. **Minus:** risiko partial failure dan kebutuhan outbox/retry sama dengan RTDB. | **Plus:** persist sekali lalu publish SSE; tidak ada database realtime mirror. **Minus:** publish harus setelah commit; multi-instance perlu broker/pub-sub. |
-| Mobile/background | **Plus:** FCM tetap dapat dipakai di ekosistem Firebase. **Minus:** RTDB bukan push notification. | **Plus:** FCM tetap dapat dipakai dengan Firebase project yang sama. **Minus:** Firestore bukan push notification. | **Plus:** tetap dapat memakai FCM dari BE sendiri. **Minus:** SSE berhenti saat aplikasi disuspend/tertutup. |
-| Paling sesuai ketika | Delivery managed cepat lebih penting daripada menghindari projection data. | Membutuhkan managed Firebase realtime dengan model dokumen/query yang lebih fleksibel daripada RTDB. | Current DB/SQL harus tetap satu-satunya source dan tim siap mengoperasikan realtime transport. |
+| --- | --- | --- | --- |
+| Penyimpanan utama / source of truth | **Plus:** database saat ini tetap source of truth. **Minus:** RTDB menjadi projection kedua, jadi perlu dual-write dan rekonsiliasi. | **Plus:** database saat ini tetap source of truth. **Minus:** Firestore menjadi projection kedua, jadi perlu dual-write dan rekonsiliasi. | **Plus:** satu custom database tetap menjadi source of truth. **Minus:** backend harus mengelola endpoint SSE dan kapasitas koneksi. |
+| Data awal saat halaman dibuka | Client membaca snapshot match dari RTDB. | Client membaca snapshot match dari Firestore. | FE meminta riwayat dan snapshot lewat API dari custom database. |
+| Realtime saat halaman terbuka | Firebase listener langsung ke RTDB. | Firebase listener langsung ke Firestore. | `EventSource` membuka koneksi ke endpoint SSE backend. |
+| Webhook vendor | Backend menyimpan event canonical, lalu menulis projection ke RTDB. | Backend menyimpan event canonical, lalu menulis projection ke Firestore. | Backend menyimpan event canonical, lalu mem-publish event ke klien SSE. |
+| Aplikasi mobile / background | Listener hanya berguna saat aplikasi aktif. Gunakan FCM untuk notifikasi background. | Listener hanya berguna saat aplikasi aktif. Gunakan FCM untuk notifikasi background. | SSE hanya berguna saat aplikasi aktif. Gunakan FCM untuk notifikasi background. |
+| Paling cocok untuk | Implementasi cepat dengan sinkronisasi client sederhana. | Query dokumen yang lebih kaya dan ekosistem Firebase. | Database yang sudah ada, kontrol penuh, dan tetap single source of truth. |
 
-**Keputusan POC:** current DB adalah canonical source. RTDB dan Firestore adalah append-only realtime projection; Custom DB + SSE tetap memakai current DB sebagai single source. Pada production pilih **satu** realtime strategy, bukan tri-write seperti POC.
+**Keputusan POC:** database saat ini adalah penyimpanan canonical. RTDB dan Firestore adalah projection append-only untuk dibandingkan. Jalur Custom DB + SSE tetap single source of truth.
 
-Perbandingan ini adalah arsitektur, bukan estimasi harga. Semua hasil perbandingan POC dirangkum pada README ini.
+Dalam produksi, pilih **satu** strategi delivery realtime. Webhook bersama di POC menulis ke ketiganya hanya agar perbandingan side-by-side lebih mudah. FCM adalah concern terpisah untuk pengguna yang tidak sedang membuka aplikasi.
 
-## Architecture Design
+## Desain arsitektur
 
-The detailed sequence swimlanes are available in [Realtime architecture swimlanes](docs/architecture/realtime-swimlanes.md). They use the same lanes for every option: **Vendor -> BE -> FCM (for push notification) -> Database -> FE**.
+Diagram swimlane lengkap tersedia di [Realtime architecture swimlanes](docs/architecture/realtime-swimlanes.md). Diagram menggunakan lane `Vendor`, `BE`, `FCM (for push notification)`, `Database`, dan `FE`.
+
+Alur bersama pada POC:
 
 ```text
-Vendor webhook
-  -> BE validates and normalizes ScoreEvent
-  -> Custom DB saves the canonical event
-  -> POC fan-out: Firebase RTDB + Cloud Firestore + SSE
-  -> FCM mock is called once when notification policy matches
-  -> FE receives the open-page update from its selected realtime connection
+Vendor -> GET /webhook/:matchId -> Backend
+Backend -> persist score event ke custom database
+Backend -> sendMockFcm() -> FCM mock
+Backend -> RTDB / Firestore / SSE untuk perbandingan POC
+FE -> membaca snapshot atau history -> berlangganan realtime ketika detail terbuka
 ```
 
-For production, the vendor still calls one webhook endpoint, but BE enables only one delivery branch: **RTDB**, **Cloud Firestore**, or **Custom DB + SSE**. FCM remains independent of the realtime transport.
-## Run
+Pada produksi, `Backend -> RTDB / Firestore / SSE` diganti dengan satu jalur yang dipilih. FCM tetap dipanggil dari backend setelah event penting tersimpan, bukan dari FE.
+
+## Menjalankan POC
 
 ```bash
 pnpm install
 pnpm dev
 ```
 
-Open `http://localhost:3000`.
+Buka salah satu halaman berikut:
 
-- `/rtdb` -> `/rtdb/detail/:matchId`: Firebase RTDB listener.
-- `/firestore` -> `/firestore/detail/:matchId`: Cloud Firestore listener.
-- `/sse` -> `/sse/detail/:matchId`: canonical history API, then SSE listener for future events.
+- `http://localhost:3000/rtdb`
+- `http://localhost:3000/firestore`
+- `http://localhost:3000/sse`
 
-Without the browser Firebase configuration, RTDB and Firestore each use a labelled mock stream. The Custom DB + SSE path uses its explicit in-memory fallback when the POC database connection is not configured.
+Setiap halaman daftar membawa Anda ke detail dinamis sesuai `matchId`.
 
-## Test a random vendor event
+## Menguji event vendor acak
 
-The POC uses one browser-friendly webhook to generate one random vendor-style event and intentionally drive all three paths.
+Buka detail match yang sama di dua browser atau dua tab, lalu panggil endpoint berikut dari browser:
 
-1. Open `/rtdb/detail/demo-match` in Browser A and Browser B.
-2. Open `/firestore/detail/demo-match` in Browser C and Browser D.
-3. Open `/sse/detail/demo-match` in Browser E and Browser F.
-4. Open `http://localhost:3000/webhook/demo-match` in any tab.
+```text
+http://localhost:3000/webhook/<matchId>
+```
 
-The webhook persists the canonical event once, appends it to RTDB, writes it to Firestore, publishes it to SSE clients with the same match ID, and invokes the backend FCM mock once. RTDB and Firestore load their saved event feed from their own listener snapshot; SSE first gets canonical history from `GET /api/matches/:id/events`, then appends live events. This GET endpoint is intentionally unauthenticated for the POC only.
+Contoh:
 
-Production still uses one vendor webhook, but enables only the selected realtime strategy. It does not intentionally write the same event to RTDB, Firestore, and SSE.
+```text
+http://localhost:3000/webhook/match-001
+```
 
-## Direct FE connections
+Endpoint `GET` tersebut membuat event skor acak, menyimpannya ke custom database, memanggil mock FCM, dan menjalankan ketiga jalur realtime POC. Pada produksi, vendor biasanya memanggil webhook `POST` yang tervalidasi; `GET` dipakai di sini supaya mudah didemokan dari browser.
 
-| Backend | FE connection | Protect with |
-|---|---|---|
-| Firebase RTDB | `onChildAdded()` event-feed listener | Firebase RTDB Security Rules |
-| Cloud Firestore | `onSnapshot()` collection listener | Firestore Security Rules |
-| Custom DB + SSE | `EventSource` to our backend | Backend authentication/authorization |
+Untuk membandingkan koneksi secara side-by-side, buka dua detail match pada setiap jalur:
 
-The vendor never calls a browser directly. Its webhook calls our backend, which validates, persists, and fan-outs the event.
+- Browser A dan B: `/rtdb/detail/<matchId>`
+- Browser C dan D: `/firestore/detail/<matchId>`
+- Browser E dan F: `/sse/detail/<matchId>`
 
-## Configure Firebase RTDB and Cloud Firestore
+SSE bersifat independen per browser. Saat detail SSE dibuka terlambat, FE terlebih dahulu memuat history dari database, lalu menerima event baru melalui stream.
 
-Copy `.env.example` to `.env.local`. The same Firebase web app values are used by both Firebase options:
+## Koneksi FE langsung
 
-```env
+| Jalur | Koneksi FE | Peran backend |
+| --- | --- | --- |
+| RTDB | Firebase client SDK langsung ke RTDB | Menerima webhook, menyimpan canonical event, dan menulis projection RTDB. |
+| Firestore | Firebase client SDK langsung ke Firestore | Menerima webhook, menyimpan canonical event, dan menulis projection Firestore. |
+| Custom DB + SSE | FE memanggil API history lalu membuka SSE ke backend | Menerima webhook, menyimpan event, dan mem-publish SSE. |
+
+Aturan keamanan Firebase harus membatasi data yang dapat dibaca client. Service account hanya boleh dipakai di backend.
+
+## Konfigurasi Firebase RTDB dan Cloud Firestore
+
+Salin `.env.example` menjadi `.env.local`, lalu isi nilai Firebase Anda:
+
+```dotenv
 NEXT_PUBLIC_FIREBASE_API_KEY=...
 NEXT_PUBLIC_FIREBASE_PROJECT_ID=...
 NEXT_PUBLIC_FIREBASE_APP_ID=...
@@ -87,22 +108,156 @@ NEXT_PUBLIC_FIREBASE_DATABASE_URL=https://YOUR_DATABASE.firebasedatabase.app
 FIREBASE_SERVICE_ACCOUNT_JSON={"type":"service_account",...}
 ```
 
-`NEXT_PUBLIC_FIREBASE_DATABASE_URL` is required for RTDB only. Firestore uses API key, project ID, app ID, and the same server-only service account. Enable both services in Firebase console and configure RTDB Rules and Firestore Rules separately. The service-account secret must never use a `NEXT_PUBLIC_` prefix and is unrelated to FCM.
+`NEXT_PUBLIC_FIREBASE_DATABASE_URL` hanya diperlukan oleh RTDB. Firestore memakai tiga nilai `NEXT_PUBLIC_FIREBASE_*` pertama dan service account yang sama di backend.
+
+Aktifkan RTDB dan Firestore pada project Firebase yang sama. Buat rules yang terpisah untuk keduanya. Jangan pernah expose `FIREBASE_SERVICE_ACCOUNT_JSON` ke browser atau commit file `.env.local`.
+
+## Konfigurasi database POC
+
+Masukkan connection string database utama ke `.env.local`:
+
+```dotenv
+DATABASE_URL=postgresql://USER:PASSWORD@HOST/DATABASE?sslmode=require
+```
+
+POC menggunakan adapter database yang dapat diarahkan ke PostgreSQL. Untuk produksi, adapter ini dapat diganti dengan PostgreSQL, MySQL, atau database lain tanpa mengubah kontrak webhook dan SSE.
+
+## Yang dijawab POC ini
+
+- Apakah RTDB, Firestore, dan SSE memberi pengalaman update langsung yang benar saat halaman detail terbuka?
+- Apakah history tetap muncul ketika pengguna terlambat membuka halaman SSE?
+- Apakah satu event vendor dapat disimpan lalu diteruskan ke jalur realtime yang dipilih?
+- Bagaimana FCM dipisahkan dari koneksi realtime untuk aplikasi yang sedang aktif?
+
+POC ini belum mengukur biaya produksi, jumlah koneksi maksimum, retry webhook vendor, autentikasi pengguna, observability, atau push notification nyata.
+
+---
+
+<a id="en"></a>
+
+# English
+
+## Overview
+
+This Next.js POC compares three ways to deliver live-score updates while a match page is open:
+
+- Firebase Realtime Database (RTDB)
+- Cloud Firestore
+- Custom database + Server-Sent Events (SSE)
+
+FCM is mocked in this POC. The webhook backend calls `sendMockFcm()` after persisting an event. A detail page calls `logMockFcm()` in the browser console to simulate receipt. The POC does not call Firebase Messaging or require FCM credentials.
+
+## Three POC paths compared
+
+| Aspect | Firebase RTDB | Cloud Firestore | Custom DB + SSE |
+| --- | --- | --- | --- |
+| Primary storage / source of truth | **Pro:** the current database remains canonical. **Con:** RTDB is a second projection, requiring dual writes and reconciliation. | **Pro:** the current database remains canonical. **Con:** Firestore is a second projection, requiring dual writes and reconciliation. | **Pro:** one custom database remains canonical. **Con:** the backend must manage the SSE endpoint and connection capacity. |
+| Initial data when a page opens | The client reads the match snapshot from RTDB. | The client reads the match snapshot from Firestore. | FE requests history and a snapshot through an API from the custom database. |
+| Open-page realtime | A Firebase listener connects directly to RTDB. | A Firebase listener connects directly to Firestore. | `EventSource` opens a connection to the backend SSE endpoint. |
+| Vendor webhook | The backend persists the canonical event, then writes an RTDB projection. | The backend persists the canonical event, then writes a Firestore projection. | The backend persists the canonical event, then publishes it to SSE clients. |
+| Mobile app / background | The listener only helps while the app is active. Use FCM for background notifications. | The listener only helps while the app is active. Use FCM for background notifications. | SSE only helps while the app is active. Use FCM for background notifications. |
+| Best fit | Fast implementation with straightforward client synchronization. | Richer document queries and the Firebase ecosystem. | An existing database, full control, and a single source of truth. |
+
+**POC decision:** the current database is canonical storage. RTDB and Firestore are append-only projections for comparison. The Custom DB + SSE path keeps a single source of truth.
+
+In production, choose **one** realtime delivery strategy. The shared POC webhook writes to all three only to make side-by-side comparison easy. FCM is a separate concern for users who are not actively viewing the app.
+
+## Architecture design
+
+The full swimlane diagrams are available in [Realtime architecture swimlanes](docs/architecture/realtime-swimlanes.md). They use the lanes `Vendor`, `BE`, `FCM (for push notification)`, `Database`, and `FE`.
+
+The shared POC flow is:
+
+```text
+Vendor -> GET /webhook/:matchId -> Backend
+Backend -> persist score event to the custom database
+Backend -> sendMockFcm() -> FCM mock
+Backend -> RTDB / Firestore / SSE for the POC comparison
+FE -> read a snapshot or history -> subscribe while the detail page is open
+```
+
+In production, replace `Backend -> RTDB / Firestore / SSE` with the one selected path. FCM remains a backend call after an important event is persisted, never a call from FE.
+
+## Run the POC
+
+```bash
+pnpm install
+pnpm dev
+```
+
+Open one of these pages:
+
+- `http://localhost:3000/rtdb`
+- `http://localhost:3000/firestore`
+- `http://localhost:3000/sse`
+
+Each list page opens a dynamic detail page for its selected `matchId`.
+
+## Test a random vendor event
+
+Open the same match detail in two browsers or tabs, then visit this endpoint in a browser:
+
+```text
+http://localhost:3000/webhook/<matchId>
+```
+
+For example:
+
+```text
+http://localhost:3000/webhook/match-001
+```
+
+The `GET` endpoint creates a random score event, persists it to the custom database, calls the FCM mock, and exercises all three POC realtime paths. In production, a vendor normally calls a validated `POST` webhook; `GET` is used here for easy browser demos.
+
+To compare connections side by side, open two match details for every path:
+
+- Browsers A and B: `/rtdb/detail/<matchId>`
+- Browsers C and D: `/firestore/detail/<matchId>`
+- Browsers E and F: `/sse/detail/<matchId>`
+
+SSE is independent per browser. When an SSE detail page opens late, FE first loads history from the database, then receives new events through the stream.
+
+## Direct FE connections
+
+| Path | FE connection | Backend role |
+| --- | --- | --- |
+| RTDB | Firebase client SDK connects directly to RTDB | Receives the webhook, persists the canonical event, and writes the RTDB projection. |
+| Firestore | Firebase client SDK connects directly to Firestore | Receives the webhook, persists the canonical event, and writes the Firestore projection. |
+| Custom DB + SSE | FE calls the history API, then opens SSE to the backend | Receives the webhook, persists the event, and publishes SSE. |
+
+Firebase security rules must restrict what a client may read. A service account belongs only on the backend.
+
+## Configure Firebase RTDB and Cloud Firestore
+
+Copy `.env.example` to `.env.local`, then provide your Firebase values:
+
+```dotenv
+NEXT_PUBLIC_FIREBASE_API_KEY=...
+NEXT_PUBLIC_FIREBASE_PROJECT_ID=...
+NEXT_PUBLIC_FIREBASE_APP_ID=...
+NEXT_PUBLIC_FIREBASE_DATABASE_URL=https://YOUR_DATABASE.firebasedatabase.app
+FIREBASE_SERVICE_ACCOUNT_JSON={"type":"service_account",...}
+```
+
+`NEXT_PUBLIC_FIREBASE_DATABASE_URL` is required only by RTDB. Firestore uses the first three `NEXT_PUBLIC_FIREBASE_*` values and the same backend service account.
+
+Enable RTDB and Firestore in the same Firebase project. Create separate rules for each. Never expose `FIREBASE_SERVICE_ACCOUNT_JSON` to the browser or commit `.env.local`.
 
 ## Configure the POC database
 
-Set the server-only database connection used by the POC adapter in `.env.local`:
+Put the primary database connection string in `.env.local`:
 
-```env
-DATABASE_URL=postgresql://...
+```dotenv
+DATABASE_URL=postgresql://USER:PASSWORD@HOST/DATABASE?sslmode=require
 ```
 
-Never expose this value with a `NEXT_PUBLIC_` prefix. Production can replace this POC adapter with the platform's own PostgreSQL, MySQL, or other database.
+The POC uses a database adapter that can target PostgreSQL. In production, that adapter can target PostgreSQL, MySQL, or another database without changing the webhook and SSE contracts.
 
 ## What this POC answers
 
-- Can two browsers independently subscribe to the same match for all three paths?
-- Does one vendor-style webhook reach RTDB, Firestore, and SSE after persistence?
-- Is the managed RTDB or Firestore projection worth the duplicate data versus Custom DB + SSE?
+- Do RTDB, Firestore, and SSE provide correct live updates while a detail page is open?
+- Does history still appear when a user opens an SSE page late?
+- Can one vendor event be persisted and then delivered through the selected realtime path?
+- How is FCM kept separate from the active-app realtime connection?
 
-It does not measure production throughput/cost, validate vendor signatures, provide multi-instance SSE pub/sub, or send real FCM messages.
+This POC does not yet measure production cost, maximum connections, vendor webhook retries, user authentication, observability, or real push notifications.

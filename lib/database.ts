@@ -14,7 +14,7 @@ type ScoreEventRow = {
 type EventHistory = { storage: "database" | "memory"; events: ScoreEvent[] };
 
 function getConnectionString() {
-  return process.env.DATABASE_URL;
+  return process.env.DATABASE_URL ?? process.env.NEON_DATABASE_URL;
 }
 
 export async function persistScoreEvent(event: ScoreEvent): Promise<"database" | "memory"> {

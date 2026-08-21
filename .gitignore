@@ -6,3 +6,7 @@ npm-debug.log*
 
 .pnpm-store/
 tsconfig.tsbuildinfo
+
+.open-next/
+.wrangler/
+cloudflare-env.d.ts

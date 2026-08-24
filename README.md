@@ -34,7 +34,53 @@ Dalam produksi, pilih **satu** strategi delivery realtime. Webhook bersama di PO
 
 ## Desain arsitektur
 
-Diagram swimlane lengkap tersedia di [Realtime architecture swimlanes](docs/architecture/realtime-swimlanes.md). Diagram menggunakan lane `Vendor`, `BE`, `FCM (for push notification)`, `Database`, dan `FE`.
+### Rekomendasi: Current DB canonical + Firebase RTDB sebagai live projection
+
+Untuk memanfaatkan kuota RTDB secara efisien tanpa menjadikannya penyimpanan utama, gunakan current database sebagai **single source of truth**. RTDB hanya menyimpan projection live berumur pendek untuk pertandingan yang sedang atau baru selesai.
+
+```mermaid
+sequenceDiagram
+    participant V as Vendor
+    participant BE as BE
+    participant FCM as FCM (for push notification)
+    box Database lane
+        participant DB as Current DB (canonical)
+        participant RTDB as Firebase RTDB (live projection)
+    end
+    participant FE as FE
+
+    FE->>BE: Get match snapshot and history
+    BE->>DB: Read canonical state and event history
+    DB-->>BE: Match state and history
+    BE-->>FE: Render initial match page
+    FE->>RTDB: Subscribe while page is open and match is live
+
+    V->>BE: Vendor webhook: score event
+    BE->>BE: Validate, normalize, and deduplicate
+    BE->>DB: Persist canonical event and latest score
+    BE->>RTDB: Append live event and update summary
+    BE->>FCM: Send only when notification policy matches
+    RTDB-->>FE: Push future live update
+    FCM-->>FE: Background push notification
+
+    V->>BE: Vendor webhook: match ended
+    BE->>DB: Persist final event and status = ended
+    BE->>RTDB: Write final projection and status = ended
+    RTDB-->>FE: Push final state
+    FE->>RTDB: Unsubscribe / close listener
+    BE->>RTDB: Delete projection after retention (for example, 24 hours)
+    Note over BE,RTDB: Cron cleanup is a safety net for expired projections
+```
+
+Prinsip implementasi:
+
+- **History selalu dari BE/current DB.** Pengguna yang membuka halaman terlambat tetap memperoleh snapshot dan seluruh history yang benar.
+- **RTDB hanya mengirim update baru.** FE tidak push data; FE subscribe dan RTDB mendorong event terbaru ke browser yang sedang membuka match.
+- **Current DB tetap satu-satunya source of truth.** Jika projection RTDB hilang atau write-nya terlambat, BE dapat membuat ulang dari data canonical.
+- **Jangan hapus saat match baru berakhir.** Simpan final projection dalam masa retensi pendek, misalnya 24 jam, agar halaman pertandingan yang baru selesai tetap dapat dibuka. Setelah itu BE menghapusnya; cron menangani data yang tertinggal.
+- **Tidak perlu SSE broker untuk fan-out ke FE.** Firebase yang menyebarkan event RTDB ke listener, termasuk ketika BE berjalan di beberapa instance. BE tetap perlu retry/reconciliation jika write current DB sukses tetapi write RTDB gagal.
+
+Diagram pembanding lengkap untuk RTDB, Firestore, dan SSE tetap tersedia di [Realtime architecture swimlanes](docs/architecture/realtime-swimlanes.md). Lane-nya adalah `Vendor`, `BE`, `FCM (for push notification)`, `Database`, dan `FE`.
 
 Alur bersama pada POC:
 
@@ -49,7 +95,6 @@ FE -> membaca snapshot atau history -> berlangganan realtime ketika detail terbu
 Pada produksi, `Backend -> RTDB / Firestore / SSE` diganti dengan satu jalur yang dipilih. FCM tetap dipanggil dari backend setelah event penting tersimpan, bukan dari FE.
 
 Bus SSE POC hanya mengenal koneksi pada backend instance yang sama. Saat scale-out, publish event ke broker bersama agar semua instance dapat meneruskan event ke koneksi SSE miliknya.
-
 ## Menjalankan POC
 
 ```bash
@@ -170,14 +215,40 @@ Firebase terlihat murah hanya bila melihat **biaya realtime incremental**. Pada 
 | Realtime delivery/bulan | 2,7 juta | 27 juta |
 | Payload delivery/bulan | ~2,7 GB | ~27 GB |
 
+### Sensitivitas viewer per match
+
+Semua angka berikut memakai 90 event/match, payload 1 KiB, dan 30 hari/bulan. Biaya RTDB dan Firestore adalah **tambahan di atas VM shared**. Biaya Firestore hanya menghitung document read; egress setelah 10 GiB/bulan belum dimasukkan karena tergantung region.
+
+**10 match/hari**
+
+| Viewer aktif/match | Delivery/bulan | Payload RTDB/bulan | Tambahan RTDB/bulan | Firestore read/bulan | Tambahan Firestore/bulan |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 | 2,7 juta | 2,7 GB | ~US$0 | 2,7 juta | ~US$0,36 |
+| 500 | 13,5 juta | 13,5 GB | ~US$3,50 | 13,5 juta | ~US$3,60 + egress |
+| 1.000 | 27 juta | 27 GB | ~US$17 | 27 juta | ~US$7,65 + egress |
+| 5.000 | 135 juta | 135 GB | ~US$125 | 135 juta | ~US$40,05 + egress |
+
+**100 match/hari**
+
+| Viewer aktif/match | Delivery/bulan | Payload RTDB/bulan | Tambahan RTDB/bulan | Firestore read/bulan | Tambahan Firestore/bulan |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 | 27 juta | 27 GB | ~US$17 | 27 juta | ~US$7,65 + egress |
+| 500 | 135 juta | 135 GB | ~US$125 | 135 juta | ~US$40,05 + egress |
+| 1.000 | 270 juta | 270 GB | ~US$260 | 270 juta | ~US$80,55 + egress |
+| 5.000 | 1,35 miliar | 1,35 TB | ~US$1.340 | 1,35 miliar | ~US$404,55 + egress |
+
+Untuk Custom DB + SSE, angka utama adalah koneksi **simultan**, bukan total delivery bulanan. Contoh: 1.000 viewer/match × 10 match live bersamaan = 10.000 koneksi SSE. Firebase mengelola fan-out ini; SSE memerlukan load test untuk menentukan jumlah BE instance, broker, dan load balancer.
+
 ### Biaya total kasar: VM yang sama untuk semua jalur
 
-| Jalur | 10 match/hari — 1 bulan / 1 tahun | 100 match/hari — 1 bulan / 1 tahun | Penjelasan |
+| Jalur | 10 match/hari — 1 bulan / 1 tahun / 5 tahun | 100 match/hari — 1 bulan / 1 tahun / 5 tahun | Penjelasan |
 | --- | ---: | ---: | --- |
-| Shared backend VM + canonical DB | **~US$12+ / ~US$144+** | **~US$12+ / ~US$144+** | Baseline 1 vCPU / 2 GiB self-managed. Dipakai oleh semua jalur; bukan estimasi kapasitas terjamin. |
-| Firebase RTDB + FCM | **~US$12+ / ~US$144+** | **~US$29+ / ~US$348+** | Tambahan RTDB: ~US$0 untuk 2,7 GB; ~US$17 untuk 27 GB setelah 10 GB/bulan gratis. FCM ~US$0. |
-| Cloud Firestore + FCM | **~US$12,36+ / ~US$148,32+** | **~US$19,65+ + egress / ~US$235,80+ + egress** | Tambahan Firestore read: ~US$0,36 untuk 2,7 juta delivery; ~US$7,65 untuk 27 juta. Pada 27 GB, network egress melewati 10 GiB gratis dan tarifnya bergantung lokasi. FCM ~US$0. |
-| Custom DB + SSE | **~US$12+ / ~US$144+** | **mulai ~US$12+, perlu capacity test** | Single backend tidak menambah layanan realtime. Saat scale-out, tambahkan broker bersama dan instance BE; biaya tergantung Redis/NATS/managed realtime provider serta jumlah koneksi simultan. |
+| Shared backend VM + canonical DB | **~US$12+ / ~US$144+ / ~US$720+** | **~US$12+ / ~US$144+ / ~US$720+** | Baseline 1 vCPU / 2 GiB self-managed. Dipakai oleh semua jalur; bukan estimasi kapasitas terjamin. |
+| Firebase RTDB + FCM | **~US$12+ / ~US$144+ / ~US$720+** | **~US$29+ / ~US$348+ / ~US$1.740+** | Tambahan RTDB: ~US$0 untuk 2,7 GB; ~US$17 untuk 27 GB setelah 10 GB/bulan gratis. FCM ~US$0. |
+| Cloud Firestore + FCM | **~US$12,36+ / ~US$148,32+ / ~US$741,60+** | **~US$19,65+ + egress / ~US$235,80+ + egress / ~US$1.179+ + egress** | Tambahan Firestore read: ~US$0,36 untuk 2,7 juta delivery; ~US$7,65 untuk 27 juta. Pada 27 GB, network egress melewati 10 GiB gratis dan tarifnya bergantung lokasi. FCM ~US$0. |
+| Custom DB + SSE | **~US$12+ / ~US$144+ / ~US$720+** | **mulai ~US$12+ / ~US$144+ / ~US$720+, perlu capacity test** | Single backend tidak menambah layanan realtime. Saat scale-out, tambahkan broker bersama dan instance BE; biaya tergantung Redis/NATS/managed realtime provider serta jumlah koneksi simultan. |
+
+Proyeksi 5 tahun memakai tarif dan volume yang sama setiap bulan selama 60 bulan. Ini bukan TCO production: belum memasukkan pertumbuhan user, perubahan harga provider, penggantian VM, backup, disaster recovery, observability, pajak, maupun biaya broker/instance tambahan ketika SSE scale-out.
 
 ### Kenapa Firebase bisa lebih murah pada tabel sebelumnya?
 
@@ -231,7 +302,53 @@ In production, choose **one** realtime delivery strategy. The shared POC webhook
 
 ## Architecture design
 
-The full swimlane diagrams are available in [Realtime architecture swimlanes](docs/architecture/realtime-swimlanes.md). They use the lanes `Vendor`, `BE`, `FCM (for push notification)`, `Database`, and `FE`.
+### Recommendation: canonical current DB + Firebase RTDB as a live projection
+
+To use the RTDB allowance efficiently without making RTDB primary storage, keep the current database as the **single source of truth**. RTDB stores only a short-lived live projection for matches that are live or have just ended.
+
+```mermaid
+sequenceDiagram
+    participant V as Vendor
+    participant BE as BE
+    participant FCM as FCM (for push notification)
+    box Database lane
+        participant DB as Current DB (canonical)
+        participant RTDB as Firebase RTDB (live projection)
+    end
+    participant FE as FE
+
+    FE->>BE: Get match snapshot and history
+    BE->>DB: Read canonical state and event history
+    DB-->>BE: Match state and history
+    BE-->>FE: Render initial match page
+    FE->>RTDB: Subscribe while page is open and match is live
+
+    V->>BE: Vendor webhook: score event
+    BE->>BE: Validate, normalize, and deduplicate
+    BE->>DB: Persist canonical event and latest score
+    BE->>RTDB: Append live event and update summary
+    BE->>FCM: Send only when notification policy matches
+    RTDB-->>FE: Push future live update
+    FCM-->>FE: Background push notification
+
+    V->>BE: Vendor webhook: match ended
+    BE->>DB: Persist final event and status = ended
+    BE->>RTDB: Write final projection and status = ended
+    RTDB-->>FE: Push final state
+    FE->>RTDB: Unsubscribe / close listener
+    BE->>RTDB: Delete projection after retention (for example, 24 hours)
+    Note over BE,RTDB: Cron cleanup is a safety net for expired projections
+```
+
+Implementation principles:
+
+- **History always comes from BE/current DB.** A user who opens a page late still receives the correct snapshot and complete history.
+- **RTDB sends only new updates.** FE does not push data; it subscribes and RTDB pushes future events to browsers viewing the match.
+- **The current DB remains the sole source of truth.** If an RTDB projection is lost or delayed, the BE can rebuild it from canonical data.
+- **Do not delete immediately at match end.** Retain the final projection briefly, for example 24 hours, so a just-finished match can still be opened. The BE deletes it later; a cron job catches any expired leftovers.
+- **No SSE broker is needed for FE fan-out.** Firebase distributes RTDB events to listeners even when the BE has multiple instances. The BE still needs retry/reconciliation if the canonical DB commit succeeds but the RTDB write fails.
+
+The full comparison swimlanes for RTDB, Firestore, and SSE remain available in [Realtime architecture swimlanes](docs/architecture/realtime-swimlanes.md). They use the `Vendor`, `BE`, `FCM (for push notification)`, `Database`, and `FE` lanes.
 
 The shared POC flow is:
 
@@ -246,7 +363,6 @@ FE -> read a snapshot or history -> subscribe while the detail page is open
 In production, replace `Backend -> RTDB / Firestore / SSE` with the one selected path. FCM remains a backend call after an important event is persisted, never a call from FE.
 
 The POC SSE bus only knows connections in the same backend instance. At scale, publish to a shared broker so every instance can fan out the event to its own SSE connections.
-
 ## Run the POC
 
 ```bash
@@ -367,14 +483,40 @@ Firebase only looked cheaper when the previous table showed **incremental realti
 | Realtime deliveries/month | 2.7 million | 27 million |
 | Delivery payload/month | ~2.7 GB | ~27 GB |
 
+### Viewer-per-match sensitivity
+
+Every number below uses 90 events/match, a 1 KiB payload, and 30 days/month. RTDB and Firestore are **incremental costs above the shared VM**. Firestore figures cover document reads only; egress beyond 10 GiB/month is not included because it varies by region.
+
+**10 matches/day**
+
+| Active viewers/match | Deliveries/month | RTDB payload/month | RTDB increment/month | Firestore reads/month | Firestore increment/month |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 | 2.7 million | 2.7 GB | ~US$0 | 2.7 million | ~US$0.36 |
+| 500 | 13.5 million | 13.5 GB | ~US$3.50 | 13.5 million | ~US$3.60 + egress |
+| 1,000 | 27 million | 27 GB | ~US$17 | 27 million | ~US$7.65 + egress |
+| 5,000 | 135 million | 135 GB | ~US$125 | 135 million | ~US$40.05 + egress |
+
+**100 matches/day**
+
+| Active viewers/match | Deliveries/month | RTDB payload/month | RTDB increment/month | Firestore reads/month | Firestore increment/month |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 | 27 million | 27 GB | ~US$17 | 27 million | ~US$7.65 + egress |
+| 500 | 135 million | 135 GB | ~US$125 | 135 million | ~US$40.05 + egress |
+| 1,000 | 270 million | 270 GB | ~US$260 | 270 million | ~US$80.55 + egress |
+| 5,000 | 1.35 billion | 1.35 TB | ~US$1,340 | 1.35 billion | ~US$404.55 + egress |
+
+For Custom DB + SSE, the key number is **simultaneous** connections, not monthly deliveries. For example, 1,000 viewers/match × 10 concurrently live matches means 10,000 SSE connections. Firebase manages this fan-out; SSE needs load testing to determine backend-instance, broker, and load-balancer capacity.
+
 ### Rough total cost: the same VM for every path
 
-| Path | 10 matches/day — 1 month / 1 year | 100 matches/day — 1 month / 1 year | Explanation |
+| Path | 10 matches/day — 1 month / 1 year / 5 years | 100 matches/day — 1 month / 1 year / 5 years | Explanation |
 | --- | ---: | ---: | --- |
-| Shared backend VM + canonical DB | **~US$12+ / ~US$144+** | **~US$12+ / ~US$144+** | A 1 vCPU / 2 GiB self-managed baseline. It applies to every path and is not a guaranteed capacity estimate. |
-| Firebase RTDB + FCM | **~US$12+ / ~US$144+** | **~US$29+ / ~US$348+** | RTDB increment: ~US$0 for 2.7 GB; ~US$17 for 27 GB after the 10 GB/month allowance. FCM is ~US$0. |
-| Cloud Firestore + FCM | **~US$12.36+ / ~US$148.32+** | **~US$19.65+ + egress / ~US$235.80+ + egress** | Firestore read increment: ~US$0.36 for 2.7M deliveries and ~US$7.65 for 27M. At 27 GB, network egress exceeds the 10 GiB allowance and its price depends on location. FCM is ~US$0. |
-| Custom DB + SSE | **~US$12+ / ~US$144+** | **from ~US$12+, capacity test required** | A single backend adds no separate realtime service. Scale-out requires a shared broker and more BE instances; cost depends on Redis/NATS/a managed realtime provider and concurrent connections. |
+| Shared backend VM + canonical DB | **~US$12+ / ~US$144+ / ~US$720+** | **~US$12+ / ~US$144+ / ~US$720+** | A 1 vCPU / 2 GiB self-managed baseline. It applies to every path and is not a guaranteed capacity estimate. |
+| Firebase RTDB + FCM | **~US$12+ / ~US$144+ / ~US$720+** | **~US$29+ / ~US$348+ / ~US$1.740+** | RTDB increment: ~US$0 for 2.7 GB; ~US$17 for 27 GB after the 10 GB/month allowance. FCM is ~US$0. |
+| Cloud Firestore + FCM | **~US$12.36+ / ~US$148.32+ / ~US$741.60+** | **~US$19.65+ + egress / ~US$235.80+ + egress / ~US$1,179+ + egress** | Firestore read increment: ~US$0.36 for 2.7M deliveries and ~US$7.65 for 27M. At 27 GB, network egress exceeds the 10 GiB allowance and its price depends on location. FCM is ~US$0. |
+| Custom DB + SSE | **~US$12+ / ~US$144+ / ~US$720+** | **from ~US$12+ / ~US$144+ / ~US$720+, capacity test required** | A single backend adds no separate realtime service. Scale-out requires a shared broker and more BE instances; cost depends on Redis/NATS/a managed realtime provider and concurrent connections. |
+
+The five-year projection holds the same monthly price and volume for 60 months. It is not production TCO: it excludes user growth, provider-price changes, VM replacement, backup, disaster recovery, observability, tax, and broker/extra-instance costs when SSE scales out.
 
 ### Why could Firebase look cheaper in the earlier table?
 

@@ -48,7 +48,7 @@ FE -> membaca snapshot atau history -> berlangganan realtime ketika detail terbu
 
 Pada produksi, `Backend -> RTDB / Firestore / SSE` diganti dengan satu jalur yang dipilih. FCM tetap dipanggil dari backend setelah event penting tersimpan, bukan dari FE.
 
-Bus SSE POC hanya mengenal koneksi pada Worker instance yang sama. Saat scale-out, publish event ke broker bersama agar semua instance dapat meneruskan event ke koneksi SSE miliknya.
+Bus SSE POC hanya mengenal koneksi pada backend instance yang sama. Saat scale-out, publish event ke broker bersama agar semua instance dapat meneruskan event ke koneksi SSE miliknya.
 
 ## Menjalankan POC
 
@@ -146,7 +146,7 @@ Runner otomatis menyalakan Next.js bila `http://localhost:3000` belum aktif, mem
 
 ### Hasil benchmark POC terbaru
 
-Dilakukan **24 Agustus 2026, 10:02:24 WIB** di `localhost`, menggunakan satu proses Next.js, profile Chrome terisolasi, 3 penonton per jalur (9 tab), dan 5 webhook event. Firebase dan database POC yang dikonfigurasi benar-benar dipakai. Angka ini bukan SLA dan tidak mewakili latency pengguna lintas negara atau multi-instance Cloudflare.
+Dilakukan **24 Agustus 2026, 10:02:24 WIB** di `localhost`, menggunakan satu proses Next.js, profile Chrome terisolasi, 3 penonton per jalur (9 tab), dan 5 webhook event. Firebase dan database POC yang dikonfigurasi benar-benar dipakai. Angka ini bukan SLA dan tidak mewakili latency pengguna lintas negara atau perilaku multi-instance backend.
 
 | Jalur | Delivery | Latency min / p50 / p95 / max | Catatan |
 | --- | ---: | ---: | --- |
@@ -165,12 +165,11 @@ Pada POC, canonical event disimpan dahulu. SSE kemudian dipublish, sedangkan wri
 | --- | ---: | ---: | --- |
 | Firebase RTDB + FCM | **~US$0** | **~US$0** | ~2,7 GB download masih di bawah kuota 10 GB/bulan; storage event jauh di bawah 1 GB. Di atas kuota, RTDB adalah US$1/GB download dan US$5/GB-month storage. FCM tidak berbiaya langsung. |
 | Cloud Firestore + FCM | **~US$0,36** | **~US$4,32** | 2,7 juta document-read delivery/bulan. Setelah kuota 50 ribu read/hari (1,5 juta/bulan), ~1,2 juta read dibayar × US$0,03/100 ribu. 900 write/hari masih di bawah kuota 20 ribu/hari; egress 2,7 GB masih di bawah 10 GiB/bulan. FCM tidak berbiaya langsung. |
-| Custom DB + SSE di Cloudflare Workers | **mulai ~US$5 + database/broker** | **mulai ~US$60 + database/broker** | Workers Paid memiliki minimum US$5/bulan serta kuota request/CPU; database canonical dan broker multi-instance (jika dibutuhkan) adalah biaya terpisah. Ini cocok bila database sudah ada, bukan estimasi all-in. |
-| Custom DB + SSE pada satu VM kecil | **~US$12+** | **~US$144+** | Contoh baseline 1 vCPU / 2 GiB VM. Ini belum HA, backup terkelola, monitoring, atau broker; bukan rekomendasi kapasitas terjamin. |
+| Custom DB + SSE (baseline self-managed generik) | **~US$12+** | **~US$144+** | Contoh app server + custom database pada 1 vCPU / 2 GiB VM. Ini belum HA, backup terkelola, monitoring, atau broker multi-instance; bukan rekomendasi kapasitas terjamin. Bila database saat ini sudah tersedia, hitung hanya incremental app server dan broker. |
+`r`n**Sensitivity check — 1.000 penonton aktif per match:** delivery menjadi ~27 juta/bulan dan payload ~27 GB/bulan. Dengan asumsi sama, RTDB kira-kira **US$17/bulan** setelah 10 GB gratis; Firestore kira-kira **US$7,65/bulan** setelah kuota read harian. Custom SSE mungkin masih tampak murah pada compute, tetapi biaya dan kompleksitas broker, connection capacity, database, observability, serta HA mulai dominan. Angka Firebase bergantung lokasi dan payload; gunakan kalkulator provider sebelum keputusan produksi.
 
-**Sensitivity check — 1.000 penonton aktif per match:** delivery menjadi ~27 juta/bulan dan payload ~27 GB/bulan. Dengan asumsi sama, RTDB kira-kira **US$17/bulan** setelah 10 GB gratis; Firestore kira-kira **US$7,65/bulan** setelah kuota read harian. Custom SSE mungkin masih tampak murah pada compute, tetapi biaya dan kompleksitas broker, connection capacity, database, observability, serta HA mulai dominan. Angka Firebase bergantung lokasi dan payload; gunakan kalkulator provider sebelum keputusan produksi.
+Sumber harga dicek 24 Agustus 2026: [Firebase RTDB billing](https://firebase.google.com/docs/database/usage/billing), [Firebase pricing / FCM](https://firebase.google.com/pricing), [Firestore Standard pricing](https://cloud.google.com/firestore/pricing), dan [contoh harga VM 2 GiB](https://www.digitalocean.com/pricing/droplets). Firebase RTDB mengelola fan-out dan Firestore menagih listener ketika dokumen ditambah/diupdate; custom SSE perlu diukur lagi setelah broker produksi dipilih.
 
-Sumber harga dicek 24 Agustus 2026: [Firebase RTDB billing](https://firebase.google.com/docs/database/usage/billing), [Firebase pricing / FCM](https://firebase.google.com/pricing), [Firestore Standard pricing](https://cloud.google.com/firestore/pricing), [Cloudflare Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/), dan [contoh harga VM 2 GiB](https://www.digitalocean.com/pricing/droplets). Firebase RTDB mengelola fan-out dan Firestore menagih listener ketika dokumen ditambah/diupdate; custom SSE perlu diukur lagi setelah broker produksi dipilih.
 ## Yang dijawab POC ini
 
 - Apakah RTDB, Firestore, dan SSE memberi pengalaman update langsung yang benar saat halaman detail terbuka?
@@ -228,7 +227,7 @@ FE -> read a snapshot or history -> subscribe while the detail page is open
 
 In production, replace `Backend -> RTDB / Firestore / SSE` with the one selected path. FCM remains a backend call after an important event is persisted, never a call from FE.
 
-The POC SSE bus only knows connections in the same Worker instance. At scale, publish to a shared broker so every instance can fan out the event to its own SSE connections.
+The POC SSE bus only knows connections in the same backend instance. At scale, publish to a shared broker so every instance can fan out the event to its own SSE connections.
 
 ## Run the POC
 
@@ -326,7 +325,7 @@ The runner starts Next.js when `http://localhost:3000` is not already running, o
 
 ### Latest POC benchmark result
 
-Run on **24 August 2026, 10:02:24 WIB (UTC+7)** at `localhost`, with one Next.js process, an isolated Chrome profile, 3 viewers per path (9 tabs), and 5 webhook events. The configured Firebase services and POC database were used. These are not an SLA and do not represent cross-region user latency or multi-instance Cloudflare behavior.
+Run on **24 August 2026, 10:02:24 WIB (UTC+7)** at `localhost`, with one Next.js process, an isolated Chrome profile, 3 viewers per path (9 tabs), and 5 webhook events. The configured Firebase services and POC database were used. These are not an SLA and do not represent cross-region user latency or multi-instance backend behavior.
 
 | Path | Delivery | Latency min / p50 / p95 / max | Notes |
 | --- | ---: | ---: | --- |
@@ -345,12 +344,11 @@ In the POC, the canonical event is persisted first. SSE is then published, while
 | --- | ---: | ---: | --- |
 | Firebase RTDB + FCM | **~US$0** | **~US$0** | ~2.7 GB of downloads is inside the 10 GB/month allowance; stored events are far below 1 GB. Beyond allowance, RTDB is US$1/GB downloaded and US$5/GB-month stored. FCM has no direct charge. |
 | Cloud Firestore + FCM | **~US$0.36** | **~US$4.32** | 2.7 million document-read deliveries/month. After 50K free reads/day (1.5M/month), ~1.2M reads are billed × US$0.03/100K. 900 writes/day remains below the 20K/day allowance and 2.7 GB egress remains below 10 GiB/month. FCM has no direct charge. |
-| Custom DB + SSE on Cloudflare Workers | **from ~US$5 + database/broker** | **from ~US$60 + database/broker** | Workers Paid has a US$5/month minimum and included request/CPU use. The canonical database and a multi-instance broker, if required, are separate costs. This is suitable when the database already exists, not an all-in estimate. |
-| Custom DB + SSE on one small VM | **~US$12+** | **~US$144+** | Example baseline: a 1 vCPU / 2 GiB VM. It excludes HA, managed backups, monitoring, and a broker; it is not a guaranteed capacity recommendation. |
+| Custom DB + SSE (generic self-managed baseline) | **~US$12+** | **~US$144+** | Example app server + custom database on a 1 vCPU / 2 GiB VM. It excludes HA, managed backups, monitoring, and a multi-instance broker; it is not a guaranteed capacity recommendation. When the current database already exists, count only the incremental app-server and broker cost. |
+`r`n**Sensitivity check — 1,000 active viewers per match:** deliveries become ~27 million/month and payload ~27 GB/month. With the same assumptions, RTDB is roughly **US$17/month** after the 10 GB allowance, while Firestore is roughly **US$7.65/month** after the daily read allowance. Custom SSE may still look inexpensive for compute, but broker, connection capacity, database, observability, and HA cost/complexity start to dominate. Firebase pricing varies by location and payload: use each provider calculator before making a production decision.
 
-**Sensitivity check — 1,000 active viewers per match:** deliveries become ~27 million/month and payload ~27 GB/month. With the same assumptions, RTDB is roughly **US$17/month** after the 10 GB allowance, while Firestore is roughly **US$7.65/month** after the daily read allowance. Custom SSE may still look inexpensive for compute, but broker, connection capacity, database, observability, and HA cost/complexity start to dominate. Firebase pricing varies by location and payload: use each provider calculator before making a production decision.
+Pricing checked on 24 August 2026: [Firebase RTDB billing](https://firebase.google.com/docs/database/usage/billing), [Firebase pricing / FCM](https://firebase.google.com/pricing), [Firestore Standard pricing](https://cloud.google.com/firestore/pricing), and [a 2 GiB VM price example](https://www.digitalocean.com/pricing/droplets). Firebase RTDB manages fan-out, Firestore charges listeners when documents are added or updated, and Custom SSE should be measured again after selecting a production broker.
 
-Pricing checked on 24 August 2026: [Firebase RTDB billing](https://firebase.google.com/docs/database/usage/billing), [Firebase pricing / FCM](https://firebase.google.com/pricing), [Firestore Standard pricing](https://cloud.google.com/firestore/pricing), [Cloudflare Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/), and [a 2 GiB VM price example](https://www.digitalocean.com/pricing/droplets). Firebase RTDB manages fan-out, Firestore charges listeners when documents are added or updated, and Custom SSE should be measured again after selecting a production broker.
 ## What this POC answers
 
 - Do RTDB, Firestore, and SSE provide correct live updates while a detail page is open?

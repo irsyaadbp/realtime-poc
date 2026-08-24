@@ -157,19 +157,37 @@ Dilakukan **24 Agustus 2026, 10:02:24 WIB** di `localhost`, menggunakan satu pro
 
 Pada POC, canonical event disimpan dahulu. SSE kemudian dipublish, sedangkan write RTDB dan Firestore berjalan paralel. Karena itu perbandingan delivery tidak lagi dibias-kan oleh urutan write serial. Hasil SSE yang lebih cepat di sini hanya berarti jalurnya lebih pendek pada laptop dan network benchmark ini; jangan menyimpulkan SSE akan selalu lebih cepat di produksi.
 
-## Estimasi biaya realtime: 10 match/hari
+## Estimasi biaya realtime: 10 vs 100 match/hari
 
-**Asumsi model biaya (incremental realtime):** 10 match/hari × 90 event/match × 30 hari = **27.000 event/bulan** (328.500/tahun). Diasumsikan ada 100 penonton aktif untuk setiap match dan payload event rata-rata 1 KiB, sehingga sekitar **2,7 juta delivery/bulan** (32,85 juta/tahun) atau sekitar **2,7 GB payload/bulan**. Ini sengaja tidak memasukkan snapshot awal, reconnect, heartbeat, observability, pajak, dan biaya database canonical yang tetap diperlukan pada arsitektur POC.
+Firebase terlihat murah hanya bila melihat **biaya realtime incremental**. Pada arsitektur POC ini, **semua jalur tetap memakai backend/VM dan database canonical yang sama**: menerima webhook vendor, validasi, menyimpan event canonical, dan memanggil FCM. Karena itu biaya shared tersebut harus ditambahkan ke RTDB, Firestore, maupun SSE.
 
-| Jalur | Estimasi 1 bulan | Estimasi 1 tahun | Dasar perhitungan dan batasan |
+**Asumsi bersama:** 90 event/match, 100 penonton aktif untuk tiap match, payload event rata-rata 1 KiB, 30 hari/bulan, dan data projection realtime disimpan maksimal 24 jam. FCM tidak berbiaya langsung. Tabel ini mengasumsikan match tersebar sepanjang hari; ini **bukan** asumsi 100 match berjalan bersamaan.
+
+| Beban | 10 match/hari | 100 match/hari |
+| --- | ---: | ---: |
+| Event/hari | 900 | 9.000 |
+| Event/bulan | 27.000 | 270.000 |
+| Realtime delivery/bulan | 2,7 juta | 27 juta |
+| Payload delivery/bulan | ~2,7 GB | ~27 GB |
+
+### Biaya total kasar: VM yang sama untuk semua jalur
+
+| Jalur | 10 match/hari — 1 bulan / 1 tahun | 100 match/hari — 1 bulan / 1 tahun | Penjelasan |
 | --- | ---: | ---: | --- |
-| Firebase RTDB + FCM | **~US$0** | **~US$0** | ~2,7 GB download masih di bawah kuota 10 GB/bulan; storage event jauh di bawah 1 GB. Di atas kuota, RTDB adalah US$1/GB download dan US$5/GB-month storage. FCM tidak berbiaya langsung. |
-| Cloud Firestore + FCM | **~US$0,36** | **~US$4,32** | 2,7 juta document-read delivery/bulan. Setelah kuota 50 ribu read/hari (1,5 juta/bulan), ~1,2 juta read dibayar × US$0,03/100 ribu. 900 write/hari masih di bawah kuota 20 ribu/hari; egress 2,7 GB masih di bawah 10 GiB/bulan. FCM tidak berbiaya langsung. |
-| Custom DB + SSE (baseline self-managed generik) | **~US$12+** | **~US$144+** | Contoh app server + custom database pada 1 vCPU / 2 GiB VM. Ini belum HA, backup terkelola, monitoring, atau broker multi-instance; bukan rekomendasi kapasitas terjamin. Bila database saat ini sudah tersedia, hitung hanya incremental app server dan broker. |
-`r`n**Sensitivity check — 1.000 penonton aktif per match:** delivery menjadi ~27 juta/bulan dan payload ~27 GB/bulan. Dengan asumsi sama, RTDB kira-kira **US$17/bulan** setelah 10 GB gratis; Firestore kira-kira **US$7,65/bulan** setelah kuota read harian. Custom SSE mungkin masih tampak murah pada compute, tetapi biaya dan kompleksitas broker, connection capacity, database, observability, serta HA mulai dominan. Angka Firebase bergantung lokasi dan payload; gunakan kalkulator provider sebelum keputusan produksi.
+| Shared backend VM + canonical DB | **~US$12+ / ~US$144+** | **~US$12+ / ~US$144+** | Baseline 1 vCPU / 2 GiB self-managed. Dipakai oleh semua jalur; bukan estimasi kapasitas terjamin. |
+| Firebase RTDB + FCM | **~US$12+ / ~US$144+** | **~US$29+ / ~US$348+** | Tambahan RTDB: ~US$0 untuk 2,7 GB; ~US$17 untuk 27 GB setelah 10 GB/bulan gratis. FCM ~US$0. |
+| Cloud Firestore + FCM | **~US$12,36+ / ~US$148,32+** | **~US$19,65+ + egress / ~US$235,80+ + egress** | Tambahan Firestore read: ~US$0,36 untuk 2,7 juta delivery; ~US$7,65 untuk 27 juta. Pada 27 GB, network egress melewati 10 GiB gratis dan tarifnya bergantung lokasi. FCM ~US$0. |
+| Custom DB + SSE | **~US$12+ / ~US$144+** | **mulai ~US$12+, perlu capacity test** | Single backend tidak menambah layanan realtime. Saat scale-out, tambahkan broker bersama dan instance BE; biaya tergantung Redis/NATS/managed realtime provider serta jumlah koneksi simultan. |
 
-Sumber harga dicek 24 Agustus 2026: [Firebase RTDB billing](https://firebase.google.com/docs/database/usage/billing), [Firebase pricing / FCM](https://firebase.google.com/pricing), [Firestore Standard pricing](https://cloud.google.com/firestore/pricing), dan [contoh harga VM 2 GiB](https://www.digitalocean.com/pricing/droplets). Firebase RTDB mengelola fan-out dan Firestore menagih listener ketika dokumen ditambah/diupdate; custom SSE perlu diukur lagi setelah broker produksi dipilih.
+### Kenapa Firebase bisa lebih murah pada tabel sebelumnya?
 
+RTDB dan Firestore mengelola koneksi listener serta fan-out ke penonton. Jadi VM kita tidak perlu menahan ribuan koneksi SSE atau menjalankan broker. Namun VM tetap ada untuk webhook dan database canonical. Dengan traffic kecil, kuota Firebase membuat biaya **tambahan** sangat rendah; itu bukan berarti total infrastrukturnya gratis.
+
+Pada 100 match/hari, RTDB dikenakan berdasarkan data yang di-download, sedangkan Firestore listener menagih read saat dokumen ditambahkan atau diperbarui. Hasil murah/mahal dapat berubah bila payload lebih besar, banyak reconnect/snapshot, region berbeda, atau event tidak dibersihkan dari projection.
+
+**Penting tentang concurrency:** 100 match/hari tidak sama dengan 100 match bersamaan. Bila 100 match benar-benar live bersamaan dengan 100 penonton/match, Custom DB + SSE perlu menangani sekitar **10.000 koneksi SSE aktif**. Jangan menganggap VM US$12 cukup; lakukan load test dan budget-kan load balancer, beberapa backend instance, shared broker, database connection pool, monitoring, dan HA. Firebase tetap perlu backend webhook, tetapi fan-out listener tidak membebani VM tersebut.
+
+Sumber harga dicek 24 Agustus 2026: [Firebase RTDB billing](https://firebase.google.com/docs/database/usage/billing), [Firebase pricing / FCM](https://firebase.google.com/pricing), [Firestore Standard pricing](https://cloud.google.com/firestore/pricing), dan [contoh harga VM 2 GiB](https://www.digitalocean.com/pricing/droplets). Harga Firebase berbeda per region; biaya Firestore di atas tidak memasukkan egress yang melewati kuota gratis.
 ## Yang dijawab POC ini
 
 - Apakah RTDB, Firestore, dan SSE memberi pengalaman update langsung yang benar saat halaman detail terbuka?
@@ -336,19 +354,37 @@ Run on **24 August 2026, 10:02:24 WIB (UTC+7)** at `localhost`, with one Next.js
 
 In the POC, the canonical event is persisted first. SSE is then published, while RTDB and Firestore writes run in parallel. This removes the former serial-write bias from delivery comparison. The faster SSE result here only means it had a shorter path on this laptop and network; it does not prove SSE is always faster in production.
 
-## Realtime cost estimate: 10 matches/day
+## Realtime cost estimate: 10 vs 100 matches/day
 
-**Cost-model assumptions (incremental realtime only):** 10 matches/day × 90 events/match × 30 days = **27,000 events/month** (328,500/year). Assume 100 active viewers for every match and a 1 KiB average event payload: approximately **2.7 million deliveries/month** (32.85 million/year), or approximately **2.7 GB payload/month**. The model intentionally excludes initial snapshots, reconnects, heartbeats, observability, tax, and canonical-database cost, which the POC architecture still needs.
+Firebase only looked cheaper when the previous table showed **incremental realtime cost**. In this POC architecture, **every path still uses the same backend/VM and canonical database** to receive vendor webhooks, validate them, persist canonical events, and call FCM. That shared cost must therefore be added to RTDB, Firestore, and SSE alike.
 
-| Path | Estimated 1 month | Estimated 1 year | Calculation basis and boundary |
+**Shared assumptions:** 90 events/match, 100 active viewers per match, 1 KiB average event payload, 30 days/month, and realtime projection data retained for at most 24 hours. FCM has no direct cost. The table assumes matches are spread across the day; it does **not** assume 100 matches are live concurrently.
+
+| Workload | 10 matches/day | 100 matches/day |
+| --- | ---: | ---: |
+| Events/day | 900 | 9,000 |
+| Events/month | 27,000 | 270,000 |
+| Realtime deliveries/month | 2.7 million | 27 million |
+| Delivery payload/month | ~2.7 GB | ~27 GB |
+
+### Rough total cost: the same VM for every path
+
+| Path | 10 matches/day — 1 month / 1 year | 100 matches/day — 1 month / 1 year | Explanation |
 | --- | ---: | ---: | --- |
-| Firebase RTDB + FCM | **~US$0** | **~US$0** | ~2.7 GB of downloads is inside the 10 GB/month allowance; stored events are far below 1 GB. Beyond allowance, RTDB is US$1/GB downloaded and US$5/GB-month stored. FCM has no direct charge. |
-| Cloud Firestore + FCM | **~US$0.36** | **~US$4.32** | 2.7 million document-read deliveries/month. After 50K free reads/day (1.5M/month), ~1.2M reads are billed × US$0.03/100K. 900 writes/day remains below the 20K/day allowance and 2.7 GB egress remains below 10 GiB/month. FCM has no direct charge. |
-| Custom DB + SSE (generic self-managed baseline) | **~US$12+** | **~US$144+** | Example app server + custom database on a 1 vCPU / 2 GiB VM. It excludes HA, managed backups, monitoring, and a multi-instance broker; it is not a guaranteed capacity recommendation. When the current database already exists, count only the incremental app-server and broker cost. |
-`r`n**Sensitivity check — 1,000 active viewers per match:** deliveries become ~27 million/month and payload ~27 GB/month. With the same assumptions, RTDB is roughly **US$17/month** after the 10 GB allowance, while Firestore is roughly **US$7.65/month** after the daily read allowance. Custom SSE may still look inexpensive for compute, but broker, connection capacity, database, observability, and HA cost/complexity start to dominate. Firebase pricing varies by location and payload: use each provider calculator before making a production decision.
+| Shared backend VM + canonical DB | **~US$12+ / ~US$144+** | **~US$12+ / ~US$144+** | A 1 vCPU / 2 GiB self-managed baseline. It applies to every path and is not a guaranteed capacity estimate. |
+| Firebase RTDB + FCM | **~US$12+ / ~US$144+** | **~US$29+ / ~US$348+** | RTDB increment: ~US$0 for 2.7 GB; ~US$17 for 27 GB after the 10 GB/month allowance. FCM is ~US$0. |
+| Cloud Firestore + FCM | **~US$12.36+ / ~US$148.32+** | **~US$19.65+ + egress / ~US$235.80+ + egress** | Firestore read increment: ~US$0.36 for 2.7M deliveries and ~US$7.65 for 27M. At 27 GB, network egress exceeds the 10 GiB allowance and its price depends on location. FCM is ~US$0. |
+| Custom DB + SSE | **~US$12+ / ~US$144+** | **from ~US$12+, capacity test required** | A single backend adds no separate realtime service. Scale-out requires a shared broker and more BE instances; cost depends on Redis/NATS/a managed realtime provider and concurrent connections. |
 
-Pricing checked on 24 August 2026: [Firebase RTDB billing](https://firebase.google.com/docs/database/usage/billing), [Firebase pricing / FCM](https://firebase.google.com/pricing), [Firestore Standard pricing](https://cloud.google.com/firestore/pricing), and [a 2 GiB VM price example](https://www.digitalocean.com/pricing/droplets). Firebase RTDB manages fan-out, Firestore charges listeners when documents are added or updated, and Custom SSE should be measured again after selecting a production broker.
+### Why could Firebase look cheaper in the earlier table?
 
+RTDB and Firestore manage viewer listener connections and fan-out. Our VM therefore does not need to hold thousands of SSE connections or run the broker. The VM still exists for webhooks and canonical storage. At small traffic levels Firebase allowances make the **additional** cost low; they do not make the total infrastructure free.
+
+At 100 matches/day, RTDB bills downloaded data while Firestore listeners bill reads when documents are added or updated. The outcome can reverse with larger payloads, frequent reconnects/snapshots, another region, or projections that are never cleaned up.
+
+**Concurrency matters:** 100 matches/day is not 100 simultaneous matches. If 100 matches are truly live at once with 100 viewers each, Custom DB + SSE must support roughly **10,000 active SSE connections**. A US$12 VM must not be assumed sufficient: load-test and budget for a load balancer, multiple backend instances, a shared broker, database connection pooling, monitoring, and HA. Firebase still needs the webhook backend, but its listener fan-out does not load that VM.
+
+Pricing checked on 24 August 2026: [Firebase RTDB billing](https://firebase.google.com/docs/database/usage/billing), [Firebase pricing / FCM](https://firebase.google.com/pricing), [Firestore Standard pricing](https://cloud.google.com/firestore/pricing), and [a 2 GiB VM price example](https://www.digitalocean.com/pricing/droplets). Firebase pricing varies by region; the Firestore figures above exclude egress beyond the free allowance.
 ## What this POC answers
 
 - Do RTDB, Firestore, and SSE provide correct live updates while a detail page is open?

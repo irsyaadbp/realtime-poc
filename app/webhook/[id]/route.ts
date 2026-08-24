@@ -22,9 +22,11 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
   };
 
   const canonicalStorage = await persistScoreEvent(event);
-  const rtdbStorage = await writeMatchToRtdb(event);
-  const firestoreStorage = await writeMatchToFirestore(event);
   publishSseEvent(event);
+  const [rtdbStorage, firestoreStorage] = await Promise.all([
+    writeMatchToRtdb(event),
+    writeMatchToFirestore(event)
+  ]);
   const notification = sendMockFcm(event);
 
   return NextResponse.json({

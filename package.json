@@ -9,7 +9,11 @@
     "typecheck": "tsc --noEmit",
     "preview": "opennextjs-cloudflare build && opennextjs-cloudflare preview",
     "deploy": "opennextjs-cloudflare build && opennextjs-cloudflare deploy",
-    "cf-typegen": "wrangler types --env-interface CloudflareEnv cloudflare-env.d.ts"
+    "cf-typegen": "wrangler types --env-interface CloudflareEnv cloudflare-env.d.ts",
+    "benchmark": "node scripts/benchmark.mjs",
+    "benchmark:rtdb": "node scripts/benchmark.mjs --path=rtdb",
+    "benchmark:firestore": "node scripts/benchmark.mjs --path=firestore",
+    "benchmark:sse": "node scripts/benchmark.mjs --path=sse"
   },
   "dependencies": {
     "@neondatabase/serverless": "^1.0.2",

@@ -103,5 +103,9 @@ export async function subscribeFirestore(matchId: string, listener: Listener): P
 export function subscribeSse(matchId: string, listener: Listener): Subscription {
   const source = new EventSource(`/api/sse?matchId=${encodeURIComponent(matchId)}`);
   source.addEventListener("score", (message) => listener(JSON.parse(message.data) as ScoreEvent));
-  return { close: () => source.close(), ready: Promise.resolve() };
+  let markReady: () => void;
+  const ready = new Promise<void>((resolve) => { markReady = resolve; });
+  source.addEventListener("connected", () => markReady());
+  source.addEventListener("error", () => markReady(), { once: true });
+  return { close: () => source.close(), ready };
 }

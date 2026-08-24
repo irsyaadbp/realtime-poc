@@ -28,12 +28,33 @@ export function DynamicMatchDetail({ provider, matchId }: { provider: Provider; 
   const [isLoadingHistory, setIsLoadingHistory] = useState(true);
   const subscription = useRef<Subscription | null>(null);
 
+  const reportBenchmark = (action: "ready" | "receipt", event?: ScoreEvent) => {
+    const searchParams = new URLSearchParams(window.location.search);
+    const sessionId = searchParams.get("benchmark");
+    const subscriberId = searchParams.get("subscriber");
+    if (!sessionId || !subscriberId) return;
+    const benchmarkProvider = provider === "firebase" ? "rtdb" : provider;
+    void fetch("/api/benchmark", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      keepalive: true,
+      body: JSON.stringify({
+        action,
+        sessionId,
+        provider: benchmarkProvider,
+        subscriberId,
+        ...(event ? { eventId: event.id, receivedAt: Date.now() } : {})
+      })
+    });
+  };
+
   useEffect(() => {
     let cancelled = false;
     const receive = (event: ScoreEvent) => {
       setScore(event);
       setEvents((previous) => mergeEvents(previous, [event]));
       logMockFcm(event);
+      reportBenchmark("receipt", event);
     };
     const hydrateSseHistory = async () => {
       try {
@@ -54,7 +75,12 @@ export function DynamicMatchDetail({ provider, matchId }: { provider: Provider; 
         setIsLoadingHistory(true);
         const next = subscribeSse(matchId, receive);
         if (cancelled) next.close();
-        else { subscription.current = next; setStatus("Live"); void hydrateSseHistory(); }
+        else {
+          subscription.current = next;
+          setStatus("Live");
+          void next.ready.then(() => { if (!cancelled) reportBenchmark("ready"); });
+          void hydrateSseHistory();
+        }
         return;
       }
       setIsLoadingHistory(true);
@@ -63,7 +89,12 @@ export function DynamicMatchDetail({ provider, matchId }: { provider: Provider; 
       else {
         subscription.current = next;
         setStatus("Live");
-        void next.ready.then(() => { if (!cancelled) setIsLoadingHistory(false); });
+        void next.ready.then(() => {
+          if (!cancelled) {
+            setIsLoadingHistory(false);
+            reportBenchmark("ready");
+          }
+        });
       }
     };
     void connect();

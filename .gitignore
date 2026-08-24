@@ -10,3 +10,4 @@ tsconfig.tsbuildinfo
 .open-next/
 .wrangler/
 cloudflare-env.d.ts
+benchmark-results/
